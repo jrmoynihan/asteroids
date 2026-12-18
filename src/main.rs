@@ -1,4 +1,5 @@
 mod asteroid;
+mod audio;
 mod body;
 mod collision;
 mod effects;
@@ -8,7 +9,7 @@ mod ship;
 mod ui;
 mod world;
 
-use crate::{render::render_loop, world::World};
+use crate::{audio::SoundBank, render::render_loop, world::World};
 use macroquad::prelude::*;
 
 pub const FIXED_FPS: f32 = 60.0;
@@ -31,6 +32,7 @@ async fn main() {
     let mut debug_mode = false;
     let mut throttle_fps = false;
     let mut world = World::new();
+    let sounds = SoundBank::load().await;
 
     loop {
         // Handle one-shot toggles per render frame so they aren't missed
@@ -47,7 +49,7 @@ async fn main() {
         accumulator += get_frame_time().min(0.1);
 
         while accumulator >= FIXED_DT {
-            world.update(FIXED_DT);
+            world.update(FIXED_DT, &sounds);
             accumulator -= FIXED_DT;
         }
 

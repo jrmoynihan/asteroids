@@ -1,5 +1,5 @@
 use macroquad::prelude::*;
-use std::f32::consts::FRAC_PI_2;
+use std::{f32::consts::FRAC_PI_2, f64::consts::PI};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MovingBody {
@@ -29,6 +29,9 @@ impl MovingBody {
     }
     pub fn forward_vector(&self) -> Vec2 {
         Vec2::from_angle(self.angle)
+    }
+    pub fn rear_vector(&self) -> Vec2 {
+        Vec2::from_angle(self.angle + std::f32::consts::PI)
     }
     pub fn integrate_position(&mut self, dt: f32) {
         self.position += self.velocity * dt;

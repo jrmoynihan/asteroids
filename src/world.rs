@@ -1,15 +1,17 @@
 use macroquad::{
-    color::BLUE,
+    color::{BLUE, LIGHTGRAY, ORANGE, SKYBLUE},
     input::{KeyCode, is_key_down},
     math::{Vec2, vec2},
+    rand::ChooseRandom,
     shapes::draw_circle_lines,
     window::{screen_height, screen_width},
 };
 
 use crate::{
     asteroid::{self, Asteroid, AsteroidSize, SAFE_SPAWN_RADIUS},
+    audio::SoundBank,
     collision::{Collidable, Collider},
-    effects::ShockwaveRing,
+    effects::{CameraShake, Particle, ShockwaveRing},
     projectile::Projectile,
     ship::{Ship, ShipSize},
 };
@@ -26,7 +28,7 @@ pub struct World {
     /// Spawned asteroids
     pub asteroids: Vec<Asteroid>,
     /// Spawned projectiles
-    pub projectiles: Vec<Projectile>,
+    pub bullet_projectiles: Vec<Projectile>,
     /// Spawned shockwave rings
     pub shockwave_rings: Vec<ShockwaveRing>,
     /// Spawned ship
@@ -35,6 +37,12 @@ pub struct World {
     pub wave_delay: f32,
     // Input buffer to pressing to dash
     pub dash_buffer: f32,
+    // Non-interactive particle effects
+    pub particles: Vec<Particle>,
+    // Camera shake on the game area
+    pub shake: CameraShake,
+    // How long the hit-stop timer is running
+    pub hitstop_timer: f32,
 }
 
 impl World {
@@ -52,10 +60,13 @@ impl World {
             wave: 1,
             wave_delay: 0.0,
             asteroids: asteroid::spawn_wave(1, ship.body.position),
-            projectiles: Vec::with_capacity(20),
+            bullet_projectiles: Vec::with_capacity(20),
             shockwave_rings: Vec::new(),
             ship,
             dash_buffer: 0.0,
+            particles: Vec::with_capacity(10),
+            shake: CameraShake::new(),
+            hitstop_timer: 0.0,
         }
     }
 
@@ -63,52 +74,79 @@ impl World {
         for a in self.asteroids.iter() {
             a.draw(debug_mode);
         }
-        for p in self.projectiles.iter() {
+        for p in self.bullet_projectiles.iter() {
             p.draw();
         }
         for r in self.shockwave_rings.iter() {
             r.draw();
         }
+        for p in self.particles.iter() {
+            p.draw();
+        }
         self.ship.draw(debug_mode);
 
         // Make sure no asteroids spawn within this safe respawn radius
-        let safe_radius_color = BLUE.with_alpha(0.3);
-        draw_circle_lines(
-            self.ship.body.position.x,
-            self.ship.body.position.y,
-            SAFE_SPAWN_RADIUS,
-            1.0,
-            safe_radius_color,
-        );
+        if debug_mode {
+            let safe_radius_color = BLUE.with_alpha(0.3);
+            draw_circle_lines(
+                self.ship.body.position.x,
+                self.ship.body.position.y,
+                SAFE_SPAWN_RADIUS,
+                1.0,
+                safe_radius_color,
+            );
+        }
     }
 
-    pub fn update(&mut self, dt: f32) {
+    pub fn update(&mut self, dt: f32, sounds: &SoundBank) {
+        // Camera shake always decays in real time, even during hit-stop!
+        self.shake.update(dt);
+
+        if self.hitstop_timer > 0.0 {
+            self.hitstop_timer = (self.hitstop_timer - dt).max(0.0);
+            return; // Freeze simulation for impact weight
+        }
+
         let mut pending_asteroids: Vec<Asteroid> = Vec::new();
         let mut shockwave_origins: Vec<Vec2> = Vec::new();
 
-        self.update_entities(dt);
-        self.resolve_projectile_hits(&mut pending_asteroids);
-        self.resolve_ship_hits(&mut shockwave_origins);
+        self.update_entities(dt, sounds);
+        self.resolve_projectile_hits(&mut pending_asteroids, sounds);
+        self.resolve_ship_hits(&mut shockwave_origins, sounds);
         self.resolve_shockwaves(&mut shockwave_origins, &mut pending_asteroids);
         self.cleanup_and_advance_wave(pending_asteroids, dt);
     }
 
-    fn update_entities(&mut self, dt: f32) {
+    fn update_entities(&mut self, dt: f32, sounds: &SoundBank) {
         if self.dash_buffer > 0.0 {
             self.dash_buffer = (self.dash_buffer - dt).max(0.0);
-            if self.ship.try_dash() {
+            if self.ship.try_dash(sounds) {
                 self.dash_buffer = 0.0;
             }
         }
 
         self.ship.update(dt);
 
+        if self.ship.thrusting {
+            let rear_angle = self.ship.body.angle + std::f32::consts::PI;
+            Particle::spawn_burst(
+                &mut self.particles,
+                self.ship.thruster_position(),
+                4,
+                (200.0, 300.0),
+                ORANGE,
+                Some((rear_angle - 0.35, rear_angle + 0.35)),
+                None,
+                None,
+            );
+        }
+
         if is_key_down(KeyCode::Space) {
-            if let Some(p) = self.ship.try_fire() {
-                self.projectiles.push(p);
+            if let Some(p) = self.ship.try_fire(sounds) {
+                self.bullet_projectiles.push(p);
             }
         }
-        for p in self.projectiles.iter_mut() {
+        for p in self.bullet_projectiles.iter_mut() {
             p.update(dt);
         }
         for a in self.asteroids.iter_mut() {
@@ -117,10 +155,17 @@ impl World {
         for r in self.shockwave_rings.iter_mut() {
             r.update(dt);
         }
+        for p in self.particles.iter_mut() {
+            p.update(dt);
+        }
     }
 
-    fn resolve_projectile_hits(&mut self, pending_asteroids: &mut Vec<Asteroid>) {
-        for p in self.projectiles.iter_mut() {
+    fn resolve_projectile_hits(
+        &mut self,
+        pending_asteroids: &mut Vec<Asteroid>,
+        sounds: &SoundBank,
+    ) {
+        for p in self.bullet_projectiles.iter_mut() {
             if !p.alive {
                 continue;
             }
@@ -136,14 +181,30 @@ impl World {
                         AsteroidSize::Medium => 50,
                         AsteroidSize::Small => 100,
                     };
+                    Particle::spawn_burst(
+                        &mut self.particles,
+                        a.body.position,
+                        10,
+                        (60.0, 220.0),
+                        LIGHTGRAY,
+                        None,
+                        None,
+                        None,
+                    );
+                    sounds.play(&sounds.explode, 0.5);
                     pending_asteroids.extend(a.split(p.body.velocity));
+                    self.shake.add_trauma(0.22);
                     break; // One bullet can only destroy one asteroid
                 }
             }
         }
     }
 
-    fn resolve_ship_hits(&mut self, shockwave_origins: &mut Vec<Vec2>) {
+    // fn bullet_destroys_asteroid(&self, p: &mut Projectile, a: &mut Asteroid) {
+    //
+    // }
+
+    fn resolve_ship_hits(&mut self, shockwave_origins: &mut Vec<Vec2>, sounds: &SoundBank) {
         for a in self.asteroids.iter_mut() {
             if !a.alive || !self.ship.collides_with(a) {
                 continue;
@@ -157,11 +218,37 @@ impl World {
                     self.ship.dash_cooldown = 0.0; // Reset dash
                     self.score += 150; // Bonus points for risky dash-shatter
                     shockwave_origins.push(a.body.position); // Queue the blast wave
+                    sounds.play(&sounds.shatter, 0.7);
+                    Particle::spawn_burst(
+                        &mut self.particles,
+                        a.body.position,
+                        18,
+                        (100.0, 340.0),
+                        SKYBLUE,
+                        None,
+                        None,
+                        None,
+                    );
+                    self.shake.add_trauma(0.42);
+                    self.hitstop_timer = self.hitstop_timer.max(0.05);
                 }
                 // Medium & Large: phase safely right through!
             } else if !self.ship.is_invulnerable() {
                 self.lives = self.lives.saturating_sub(1);
                 self.ship.on_hit();
+                sounds.play(&sounds.hit, 0.85);
+                Particle::spawn_burst(
+                    &mut self.particles,
+                    self.ship.body.forward_vector(),
+                    28,
+                    (80.0, 320.0),
+                    ORANGE,
+                    None,
+                    None,
+                    None,
+                );
+                self.shake.add_trauma(0.8);
+                self.hitstop_timer = 0.09;
                 break; // Only take one hit per tick
             }
         }
@@ -215,10 +302,11 @@ impl World {
     }
     fn cleanup_and_advance_wave(&mut self, pending_asteroids: Vec<Asteroid>, dt: f32) {
         // Cleanup dead entities & commit new fragments
-        self.projectiles.retain(|p| p.alive);
+        self.bullet_projectiles.retain(|p| p.alive);
         self.asteroids.retain(|a| a.alive);
         self.asteroids.extend(pending_asteroids);
         self.shockwave_rings.retain(|r| r.timer < r.duration);
+        self.particles.retain(|p| p.is_alive());
 
         // Check if we need a new wave
         if self.asteroids.is_empty() {

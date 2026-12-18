@@ -44,7 +44,7 @@ pub fn draw_hud_ui(world: &World, debug_mode: bool) {
             ship.body.position.x,
             ship.body.position.y,
             world.asteroids.len(),
-            world.projectiles.len()
+            world.bullet_projectiles.len()
         );
         draw_text(&debug_hud, 16.0, 28.0, 20.0, GREEN);
     }

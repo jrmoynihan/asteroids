@@ -1,5 +1,6 @@
 use crate::{
     FIXED_DT,
+    audio::SoundBank,
     body::MovingBody,
     collision::{Collidable, Collider},
     projectile::Projectile,
@@ -204,12 +205,13 @@ impl Ship {
         }
     }
 
-    pub fn try_fire(&mut self) -> Option<Projectile> {
+    pub fn try_fire(&mut self, sounds: &SoundBank) -> Option<Projectile> {
         if self.fire_cooldown > 0.0 {
             return None;
         }
         self.fire_cooldown = FIRE_INTERVAL;
         let nose = self.body.position + self.body.forward_vector() * self.hull_radius;
+        sounds.play(&sounds.shoot, 0.4);
         Some(Projectile::new(
             nose,
             self.body.angle,
@@ -225,9 +227,13 @@ impl Ship {
         self.is_dashing() || self.invuln_timer > 0.0
     }
 
+    pub fn thruster_position(&self) -> Vec2 {
+        self.body.position + self.body.forward_vector().rotate(self.flame_verts[0])
+    }
+
     /// Attempts to start a dash along the ship's current facing vector.
     /// Returns true if the dash actually fired (so we can consume the input buffer).
-    pub fn try_dash(&mut self) -> bool {
+    pub fn try_dash(&mut self, sounds: &SoundBank) -> bool {
         if self.dash_cooldown > 0.0 || self.is_dashing() {
             return false;
         }
@@ -235,6 +241,7 @@ impl Ship {
         self.dash_cooldown = DASH_COOLDOWN;
         self.body.velocity = self.body.forward_vector() * DASH_SPEED;
         self.afterimages.clear();
+        sounds.play(&sounds.dash, 0.6);
         true
     }
 
