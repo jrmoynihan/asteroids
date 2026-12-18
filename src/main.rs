@@ -1,16 +1,64 @@
+mod asteroid;
+mod body;
+mod collision;
+mod effects;
+mod projectile;
+mod render;
+mod ship;
+mod ui;
+mod world;
+
+use crate::{render::render_loop, world::World};
 use macroquad::prelude::*;
 
-#[macroquad::main("BasicShapes")]
+pub const FIXED_FPS: f32 = 60.0;
+pub const FIXED_DT: f32 = 1.0 / FIXED_FPS;
+
+fn window_conf() -> Conf {
+    Conf {
+        window_title: "Asteroids - Phase 1".to_owned(),
+        window_width: 960,
+        window_height: 720,
+        window_resizable: true,
+        ..Default::default()
+    }
+}
+
+#[macroquad::main(window_conf)]
 async fn main() {
+    rand::srand(macroquad::miniquad::date::now() as u64);
+    let mut accumulator: f32 = 0.0;
+    let mut debug_mode = false;
+    let mut throttle_fps = false;
+    let mut world = World::new();
+
     loop {
-        clear_background(RED);
+        // Handle one-shot toggles per render frame so they aren't missed
+        if is_key_pressed(KeyCode::F1) {
+            debug_mode = !debug_mode;
+        }
+        if is_key_pressed(KeyCode::F2) {
+            throttle_fps = !throttle_fps;
+        }
+        if is_key_pressed(KeyCode::LeftShift) || is_key_pressed(KeyCode::RightShift) {
+            world.queue_dash();
+        }
 
-        draw_line(40.0, 40.0, 100.0, 200.0, 15.0, BLUE);
-        draw_rectangle(screen_width() / 2.0 - 60.0, 100.0, 120.0, 60.0, GREEN);
-        draw_circle(screen_width() - 30.0, screen_height() - 30.0, 15.0, YELLOW);
+        accumulator += get_frame_time().min(0.1);
 
-        draw_text("IT WORKS!", 20.0, 20.0, 30.0, DARKGRAY);
+        while accumulator >= FIXED_DT {
+            world.update(FIXED_DT);
+            accumulator -= FIXED_DT;
+        }
 
-        next_frame().await
+        // Render
+        render_loop(&world, debug_mode);
+
+        if throttle_fps {
+            draw_text("THROTTLED (~20 FPS) [F2]", 16.0, 52.0, 20.0, YELLOW);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+
+        next_frame().await;
     }
 }
