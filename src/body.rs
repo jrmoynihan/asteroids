@@ -1,10 +1,13 @@
+use bon::Builder;
 use macroquad::prelude::*;
-use std::{f32::consts::FRAC_PI_2, f64::consts::PI};
+use std::f32::consts::FRAC_PI_2;
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, Builder)]
 pub struct MovingBody {
     pub position: Vec2,
+    #[builder(default = Vec2::ZERO)]
     pub velocity: Vec2,
+    #[builder(default = -FRAC_PI_2)] // Point straight up
     pub angle: f32, //in radians
     /// Max velocity (pixels per second).
     /// (`max velocity/FPS` must be less than the object's radius to prevent "tunneling" where an object can go through another in under a frame).
@@ -13,19 +16,17 @@ pub struct MovingBody {
 }
 
 impl MovingBody {
-    pub fn new(start_pos: Vec2, max_velocity: Option<f32>) -> Self {
-        Self {
-            position: start_pos,
-            velocity: Vec2::ZERO,
-            angle: -FRAC_PI_2, // Point straight up
-            max_velocity,
-        }
+    pub fn new(start_pos: Vec2) -> Self {
+        Self::builder().position(start_pos).build()
     }
     pub fn apply_acceleration(&mut self, accel: Vec2, dt: f32) {
         self.velocity += accel * dt;
     }
     pub fn apply_impulse(&mut self, impulse: Vec2) {
         self.velocity += impulse;
+    }
+    pub fn apply_drag(&mut self, drag_per_sec: f32, dt: f32) {
+        self.velocity *= drag_per_sec.powf(dt);
     }
     pub fn forward_vector(&self) -> Vec2 {
         Vec2::from_angle(self.angle)
@@ -45,9 +46,6 @@ impl MovingBody {
     pub fn clamp_wrapped_position_to_screen(&mut self) {
         self.clamp_wrapped_x_position_to_screen();
         self.clamp_wrapped_y_position_to_screen();
-    }
-    pub fn apply_drag(&mut self, drag_per_sec: f32, dt: f32) {
-        self.velocity *= drag_per_sec.powf(dt);
     }
     pub fn clamp_max_velocity(&mut self) {
         let Some(max) = self.max_velocity else { return };

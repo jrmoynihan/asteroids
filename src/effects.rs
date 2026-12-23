@@ -1,12 +1,23 @@
+use bon::{Builder, bon, builder};
 use macroquad::prelude::*;
 use macroquad::{color::Color, math::Vec2, shapes::draw_circle_lines};
+use std::f32;
 use std::f32::consts::TAU;
 
+use crate::helpers::{draw_local_triangle, random_screen_pos};
+
+#[derive(Builder)]
 pub struct ShockwaveRing {
+    #[builder(default = Vec2::default())]
     pub position: Vec2,
+    #[builder(default = 0.0)]
     pub timer: f32,
+    #[builder(default = 0.25)]
     pub duration: f32,
+    #[builder(default = 90.0)]
     pub max_radius: f32,
+    #[builder(default = SKYBLUE)]
+    pub color: Color,
 }
 
 impl ShockwaveRing {
@@ -21,26 +32,45 @@ impl ShockwaveRing {
             self.position.y,
             radius,
             2.5 * (1.0 - t),
-            Color::new(0.4, 0.9, 1.0, 1.0 - t),
+            Color::new(self.color.r, self.color.g, self.color.b, self.color.a - t),
         )
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct Particle {
-    pub pos: Vec2,
-    pub vel: Vec2,
-    pub age: f32,
-    pub lifetime: f32,
-    pub size: f32,
-    pub color: Color,
+#[derive(Clone, Debug, Copy)]
+pub enum ParticleShape {
+    Circle,
+    Square,
+    Triangle,
 }
 
+#[derive(Clone, Debug, Copy, bon::Builder)]
+pub struct Particle {
+    #[builder(default = random_screen_pos())]
+    pub pos: Vec2,
+    #[builder(default = Vec2::ZERO)]
+    pub vel: Vec2,
+    #[builder(default = 0.0)]
+    pub age: f32,
+    #[builder(default = f32::MAX)]
+    pub lifetime: f32,
+    #[builder(default = 1.0)]
+    pub size: f32,
+    #[builder(default = WHITE)]
+    pub color: Color,
+    /// Velocity retention factor per second (1.0 = no drag, 0.12 = strong drag, sparks burst fast and slow down gracefully)
+    #[builder(default = 0.12)]
+    pub drag: f32,
+    #[builder(default = ParticleShape::Circle)]
+    pub shape: ParticleShape,
+}
+
+#[bon::bon]
 impl Particle {
     pub fn update(&mut self, dt: f32) {
         self.age += dt;
-        // Exponential drag so sparks burst fast and slow down gracefully
-        self.vel *= 0.12_f32.powf(dt);
+        // Note: 1.0_f32.powf(dt) == 1.0, so drag = 1.0 means zero deceleration.
+        self.vel *= self.drag.powf(dt);
         self.pos += self.vel * dt;
     }
 
@@ -51,58 +81,75 @@ impl Particle {
     pub fn draw(&self) {
         let t = (self.age / self.lifetime).clamp(0.0, 1.0);
         let alpha = 1.0 - t;
+        let color = Color::new(self.color.r, self.color.g, self.color.b, alpha);
         let radius = self.size * (1.0 - 0.5 * t);
-        let c = Color::new(self.color.r, self.color.g, self.color.b, alpha);
-        draw_circle(self.pos.x, self.pos.y, radius, c);
+        match self.shape {
+            ParticleShape::Circle => draw_circle(self.pos.x, self.pos.y, radius, color),
+            ParticleShape::Square => {
+                draw_rectangle(self.pos.x, self.pos.y, self.size, self.size, color)
+            }
+            ParticleShape::Triangle => {
+                let rot = Vec2::from_angle(self.vel.to_angle());
+                let eq_hypot = f32::sqrt(3.0) / 2.0;
+                let tri_bottom = -self.size / 2.0;
+                let v1 = vec2(0.0, self.size);
+                let v2 = vec2(-self.size * eq_hypot, tri_bottom);
+                let v3 = vec2(self.size * eq_hypot, tri_bottom);
+                let verts: [Vec2; 3] = [v1, v2, v3];
+                draw_local_triangle(self.pos, rot, verts, 1.0, 1.0, color)
+            }
+        }
     }
-    pub fn spawn(
-        origin: Vec2,
-        speed_range: (f32, f32),
-        color: Color,
-        angle_range: Option<(f32, f32)>,
-        lifetime_range: Option<(f32, f32)>,
-        size_range: Option<(f32, f32)>,
-    ) -> Particle {
-        let default_angle_range = (0.0, TAU); // default, in a circle
-        let default_lifetime_range = (0.25, 0.55);
-        let default_size_range = (1.5, 3.5);
-
-        let (angle_min, angle_max) = angle_range.unwrap_or(default_angle_range);
-        let (life_min, life_max) = lifetime_range.unwrap_or(default_lifetime_range);
-        let (size_min, size_max) = size_range.unwrap_or(default_size_range);
-
-        let angle = rand::gen_range(angle_min, angle_max);
+    #[builder]
+    pub fn spawn_with_variance(
+        #[builder(default = random_screen_pos())] origin: Vec2,
+        #[builder(default = (50.0, 150.0))] speed_range: (f32, f32),
+        #[builder(default = WHITE)] color: Color,
+        #[builder(default = (0.0, TAU))] angle_range: (f32, f32),
+        #[builder(default = (0.25, 0.55))] lifetime_range: (f32, f32),
+        #[builder(default = (1.5, 3.5))] size_range: (f32, f32),
+        #[builder(default = 0.12)] drag: f32,
+        #[builder(default = ParticleShape::Circle)] shape: ParticleShape,
+    ) -> Self {
+        let angle = rand::gen_range(angle_range.0, angle_range.1);
         let speed = rand::gen_range(speed_range.0, speed_range.1);
-        Particle {
+
+        Self {
             pos: origin,
             vel: Vec2::from_angle(angle) * speed,
             age: 0.0,
-            lifetime: rand::gen_range(life_min, life_max),
-            size: rand::gen_range(size_min, size_max),
+            lifetime: rand::gen_range(lifetime_range.0, lifetime_range.1),
+            size: rand::gen_range(size_range.0, size_range.1),
             color,
+            drag,
+            shape,
         }
     }
 
     /// Spawns a radial burst of sparks (for asteroid breaks, shatters, and player hits).
+    #[builder]
     pub fn spawn_burst(
         particles: &mut Vec<Particle>,
         origin: Vec2,
         count: usize,
-        speed_range: (f32, f32),
-        color: Color,
-        angle_range: Option<(f32, f32)>,
-        lifetime_range: Option<(f32, f32)>,
-        size_range: Option<(f32, f32)>,
+        #[builder(default = (50.0, 150.0))] speed_range: (f32, f32),
+        #[builder(default = WHITE)] color: Color,
+        #[builder(default = (0.0, TAU))] angle_range: (f32, f32),
+        #[builder(default = (0.25, 0.55))] lifetime_range: (f32, f32),
+        #[builder(default = (1.5, 3.5))] size_range: (f32, f32),
+        #[builder(default = 0.12)] drag: f32,
     ) {
         for _ in 0..count {
-            particles.push(Particle::spawn(
-                origin,
-                speed_range,
-                color,
-                angle_range,
-                lifetime_range,
-                size_range,
-            ))
+            let p = Particle::spawn_with_variance()
+                .origin(origin)
+                .speed_range(speed_range)
+                .color(color)
+                .angle_range(angle_range)
+                .lifetime_range(lifetime_range)
+                .size_range(size_range)
+                .drag(drag)
+                .call();
+            particles.push(p);
         }
     }
 }
@@ -136,6 +183,7 @@ impl CameraShake {
     pub fn build_camera(&self) -> Camera2D {
         let mut cam =
             Camera2D::from_display_rect(Rect::new(0.0, 0.0, screen_width(), screen_height()));
+        cam.zoom.y = -cam.zoom.y;
 
         if self.trauma > 0.0 {
             let shake = self.trauma * self.trauma; // Quadratic falloff

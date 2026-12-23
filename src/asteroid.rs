@@ -1,3 +1,4 @@
+use bon::{Builder, bon, builder};
 use macroquad::prelude::*;
 use std::f32::consts::TAU;
 
@@ -49,15 +50,24 @@ pub struct Asteroid {
     pub collider: Collider,
 }
 
+#[bon]
 impl Asteroid {
-    pub fn new(pos: Vec2, size: AsteroidSize, velocity: Option<Vec2>) -> Self {
+    #[builder]
+    pub fn new(
+        pos: Vec2,
+        size: AsteroidSize,
+        #[builder(default = rand::gen_range(-1.8, 1.8))] spin_speed: f32,
+        #[builder(default = Vec2::new(50.0, 100.0))] velocity: Vec2,
+        #[builder(default = rand::gen_range(8, 13))] vertex_count: usize,
+    ) -> Self {
         let base_r = size.base_radius();
-        let mut body = MovingBody::new(pos, None);
-        body.velocity = velocity.unwrap_or(Vec2::new(50.0, 100.0));
-        body.angle = rand::gen_range(0.0, TAU);
+        let body = MovingBody::builder()
+            .position(pos)
+            .velocity(velocity)
+            .angle(rand::gen_range(0.0, TAU))
+            .build();
 
         // Generate a jagged closed polygon in local space
-        let vertex_count = rand::gen_range(8, 13);
         let mut vertices = Vec::with_capacity(vertex_count);
         for i in 0..vertex_count {
             let theta = (i as f32 / vertex_count as f32) * TAU;
@@ -68,7 +78,7 @@ impl Asteroid {
         Self {
             body,
             size,
-            spin_speed: rand::gen_range(-1.8, 1.8),
+            spin_speed,
             visual_radius: base_r * 1.2, // so ghost wrapping never clips a jagged spike
             vertices,
             alive: true,
@@ -79,11 +89,18 @@ impl Asteroid {
     }
 
     /// Spawns an asteroid with a random direction and speed for its size.
-    pub fn spawn_random(pos: Vec2, size: AsteroidSize) -> Self {
+    pub fn spawn_random(pos: Vec2, size: AsteroidSize, wave: u32) -> Self {
         let dir = Vec2::from_angle(rand::gen_range(0.0, TAU));
         let (min_s, max_s) = size.speed_range();
-        let speed = rand::gen_range(min_s, max_s);
-        Self::new(pos, size, Some(dir * speed))
+        let speed_scale = (1.0 + (wave - 1) as f32 * 0.08);
+        let scaled_min_s = min_s * speed_scale;
+        let scaled_max_s = max_s * speed_scale;
+        let speed = rand::gen_range(scaled_min_s, scaled_max_s);
+        Self::builder()
+            .pos(pos)
+            .size(size)
+            .velocity(dir * speed)
+            .build()
     }
 
     /// Fractures this asteroid into 2 smaller children scattering at ±angle
@@ -97,13 +114,22 @@ impl Asteroid {
         let (min_s, max_s) = child_size.speed_range();
         let base_dir = impact_dir.normalize_or_zero();
 
-        [-0.65_f32, 0.65_f32] // ~±37 degrees from impact line
+        let angles = match self.size {
+            AsteroidSize::Large => vec![-0.60_f32, 0.60_f32], // ~±31.5 degrees from impact line
+            AsteroidSize::Medium => vec![-0.50_f32, 0.0f32, 0.50_f32],
+            AsteroidSize::Small => vec![],
+        };
+        angles
             .into_iter()
             .map(|spread| {
                 let jitter = rand::gen_range(-0.25, 0.25);
                 let dir = Vec2::from_angle(spread + jitter).rotate(base_dir);
                 let speed = rand::gen_range(min_s, max_s);
-                Asteroid::new(self.body.position, child_size, Some(dir * speed))
+                Asteroid::builder()
+                    .pos(self.body.position)
+                    .size(child_size)
+                    .velocity(dir * speed)
+                    .build()
             })
             .collect()
     }
@@ -135,7 +161,7 @@ impl Asteroid {
             self.body.position.x,
             self.body.position.y,
             self.visual_radius,
-            RED,
+            ORANGE,
         );
     }
 }
@@ -151,9 +177,16 @@ impl Collidable for Asteroid {
 
 pub const SAFE_SPAWN_RADIUS: f32 = 180.0;
 
-pub fn spawn_wave(wave: u32, ship_pos: Vec2) -> Vec<Asteroid> {
+pub fn spawn_wave(wave: u32, ship_pos: Vec2, seed: Option<u64>) -> Vec<Asteroid> {
+    if let Some(run_seed) = seed {
+        // Mix run_seed and wave number so Wave 1, 2, 3... each get a distinct,
+        // 100% reproducible layout regardless of how many shots/particles happened earlier.
+        let wave_seed = run_seed ^ (wave as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        rand::srand(wave_seed);
+    }
+
     // Wave 1 = 4 Large asteroids, +1 each wave (capped at 10 so screen stays readable)
-    let count = (3 + wave).min(10);
+    let count = (4 + wave).min(10);
     let safe_zone = Collider::Circle {
         radius: SAFE_SPAWN_RADIUS,
     };
@@ -181,7 +214,7 @@ pub fn spawn_wave(wave: u32, ship_pos: Vec2) -> Vec<Asteroid> {
             }
         }
 
-        wave_asteroids.push(Asteroid::spawn_random(spawn_pos, size));
+        wave_asteroids.push(Asteroid::spawn_random(spawn_pos, size, wave));
     }
 
     wave_asteroids
